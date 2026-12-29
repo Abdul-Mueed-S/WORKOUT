@@ -12,8 +12,8 @@ android {
         applicationId = "com.evu.Workout"
         minSdk = 33
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.5"
+        versionCode = 8
+        versionName = "1.5.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

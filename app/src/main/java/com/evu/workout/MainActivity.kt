@@ -9,20 +9,22 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MenuItem
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
-import androidx.core.widget.doAfterTextChanged
 import java.time.LocalDate
 
 class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("log", MODE_PRIVATE) }
     private val tabs = listOf(R.id.btnDay1, R.id.btnDay2, R.id.btnDay3)
-    private val titles = listOf("Push", "Pull", "Upper body")
+    private val titles = listOf("Upper A", "Upper B", "Upper C")
     private val labels = listOf("0.33", "0.66", "0.99")
     private var day = 0
+    private val expanded = HashSet<String>()
     private var timer: CountDownTimer? = null
     private var restEnd = 0L
 
@@ -30,13 +32,19 @@ class MainActivity : Activity() {
         setTheme(R.style.WorkoutTheme)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        removeOldSets()
+        savedInstanceState?.getStringArrayList("expanded")?.let { expanded.addAll(it) }
 
         tabs.forEachIndexed { i, id ->
             findViewById<Button>(id).setOnClickListener { showDay(i) }
         }
 
         val menu = findViewById<Toolbar>(R.id.toolbar).menu
+        menu.add("Progress").apply {
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            setOnMenuItemClickListener { showProgress(); true }
+        }
+        menu.add("Export backup").setOnMenuItemClickListener { pickFile(true); true }
+        menu.add("Restore backup").setOnMenuItemClickListener { pickFile(false); true }
         menu.add("Training tips").setOnMenuItemClickListener { showTips(); true }
         menu.add("Share this day").setOnMenuItemClickListener { shareDay(); true }
         menu.add("Reset today’s sets").setOnMenuItemClickListener { confirmReset(); true }
@@ -52,16 +60,6 @@ class MainActivity : Activity() {
     override fun onRestart() {
         super.onRestart()
         showDay(day)
-    }
-
-    // Delete set counts from earlier dates so storage doesn't keep growing
-    private fun removeOldSets() {
-        val today = "done-${LocalDate.now()}"
-        val edit = prefs.edit()
-        prefs.all.keys
-            .filter { it.startsWith("done-") && !it.startsWith(today) }
-            .forEach { edit.remove(it) }
-        edit.apply()
     }
 
     private fun doneKey(ex: Exercise) = "done-${LocalDate.now()}-$day-${ex.name}"
@@ -80,32 +78,26 @@ class MainActivity : Activity() {
         val list = findViewById<LinearLayout>(R.id.exerciseList)
         list.removeAllViews()
 
+        list.addView(warmupCard())
+
         workoutDays[day].forEach { ex ->
             val item = layoutInflater.inflate(R.layout.item_exercise, list, false)
             item.findViewById<TextView>(R.id.tvName).text = ex.name
             item.findViewById<TextView>(R.id.tvDetail).text =
-                "${ex.sets} sets × ${ex.reps}  •  rest ${ex.rest}s"
+                "Superset ${ex.pair}  •  ${ex.sets} sets × ${ex.reps}  •  rest ${ex.rest}s${previousLog(ex)}${overloadHint(prefs, ex)}"
+
+            val name = item.findViewById<TextView>(R.id.tvName)
+            collapsible("$day-${ex.name}", name, item.findViewById(R.id.body), ex.name)
 
             item.findViewById<Button>(R.id.btnVideo).setOnClickListener { openVideo(ex.name) }
 
-            val logKey = "$day-${ex.name}"
-            val log = item.findViewById<EditText>(R.id.etLog)
-            log.setText(prefs.getString(logKey, ""))
-            log.doAfterTextChanged { prefs.edit().putString(logKey, it.toString()).apply() }
-
-            val button = item.findViewById<Button>(R.id.btnSet)
-            fun refresh() {
-                val done = prefs.getInt(doneKey(ex), 0)
-                button.isEnabled = done < ex.sets
-                button.text = if (done < ex.sets) "Set done ($done/${ex.sets})" else "Completed ✓"
-            }
-            button.setOnClickListener {
-                prefs.edit().putInt(doneKey(ex), prefs.getInt(doneKey(ex), 0) + 1).apply()
-                refresh()
+            buildLogger(item.findViewById(R.id.body), prefs, day, ex) { added ->
                 updateProgress()
-                startRest(ex.rest * 1000L)
+                if (added) {
+                    startRest(ex.rest * 1000L)
+                    goToPartner(ex)
+                } else stopRest()
             }
-            refresh()
             list.addView(item)
         }
         updateProgress()
@@ -157,6 +149,134 @@ class MainActivity : Activity() {
         }
     }
 
+    // Tapping the header shows or hides the body
+    private fun collapsible(key: String, header: TextView, body: View, title: String) {
+        fun render() {
+            val open = key in expanded
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            header.text = (if (open) "▾ " else "▸ ") + title
+        }
+        header.minHeight = dp(48)
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setOnClickListener {
+            if (!expanded.remove(key)) expanded.add(key)
+            render()
+        }
+        render()
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun warmupCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.card)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val header = TextView(this).apply {
+            textSize = 18f
+            setTextColor(getColor(R.color.text))
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        warmups[day].forEach { (step, amount) ->
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val label = TextView(this).apply {
+                text = "$step: $amount"
+                setTextColor(getColor(R.color.text))
+            }
+            val video = Button(this).apply {
+                text = "▶ Video"
+                setOnClickListener { openVideo(step) }
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(video)
+            body.addView(row)
+        }
+
+        card.addView(header)
+        card.addView(body)
+        collapsible("$day-warmup", header, body, "Warm-up (5 min)")
+        return card
+    }
+
+    // Superset flow: open and scroll to the paired exercise if it has sets left
+    private fun goToPartner(ex: Exercise) {
+        val partner = workoutDays[day].firstOrNull {
+            it.pair == ex.pair && it != ex && prefs.getInt(doneKey(it), 0) < it.sets
+        } ?: return
+        expanded.remove("$day-${ex.name}")
+        expanded.add("$day-${partner.name}")
+        showDay(day)
+        val list = findViewById<LinearLayout>(R.id.exerciseList)
+        val position = workoutDays[day].indexOf(partner) + 1 // after the warm-up card
+        list.post {
+            (list.parent as ScrollView).smoothScrollTo(0, list.getChildAt(position).top)
+        }
+    }
+
+    private fun pickFile(export: Boolean) {
+        val action = if (export) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT
+        val intent = Intent(action).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(if (export) "application/json" else "*/*")
+        if (export) intent.putExtra(Intent.EXTRA_TITLE, "workout-backup-${LocalDate.now()}.json")
+        startActivityForResult(intent, if (export) 1 else 2)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == 1) exportBackup(prefs, uri)
+        else AlertDialog.Builder(this)
+            .setMessage("Restoring replaces all current data. Continue?")
+            .setPositiveButton("Restore") { _, _ ->
+                if (restoreBackup(prefs, uri)) showDay(day)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun previousLog(ex: Exercise): String {
+        val suffix = "-$day-${ex.name}"
+        val today = "hist-${LocalDate.now()}"
+        val key = prefs.all.keys
+            .filter { it.startsWith("hist-") && it.endsWith(suffix) && !it.startsWith(today) }
+            .maxOrNull() ?: return ""
+        return "\nLast time (${key.substring(5, 15)}): ${prefs.getString(key, "")}"
+    }
+
+    private fun showProgress() {
+        // Keys look like done-2026-12-26-0-Exercise name
+        val sessions = prefs.all
+            .filterKeys { it.startsWith("done-") }
+            .entries
+            .groupBy({ it.key.substring(5, 17) }, { it.value as Int })
+            .mapValues { it.value.sum() }
+            .filterValues { it > 0 }
+
+        val today = LocalDate.now()
+        val monday = today.minusDays(today.dayOfWeek.value - 1L).toString()
+        val thisWeek = sessions.keys.count { it.substring(0, 10) >= monday }
+
+        val history = sessions.keys.sortedDescending().take(10).joinToString("\n") { key ->
+            val d = key.substring(11).toInt()
+            "${key.substring(0, 10)}  •  ${labels[d]}  •  ${sessions[key]}/${workoutDays[d].sumOf { it.sets }} sets"
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Your progress")
+            .setMessage(
+                "This week: $thisWeek of 3 sessions\n" +
+                        "All sessions: ${sessions.size}\n" +
+                        "Total sets: ${sessions.values.sum()}\n\n" +
+                        "Recent sessions\n" + history.ifEmpty { "None yet. Finish a set to start." }
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     private fun showTips() {
         AlertDialog.Builder(this)
             .setTitle("Training tips")
@@ -177,7 +297,10 @@ class MainActivity : Activity() {
             .setMessage("Reset today’s completed sets for this day?")
             .setPositiveButton("Reset") { _, _ ->
                 val edit = prefs.edit()
-                workoutDays[day].forEach { edit.remove(doneKey(it)) }
+                workoutDays[day].forEach {
+                    val id = "${LocalDate.now()}-$day-${it.name}"
+                    edit.remove("done-$id").remove("sets-$id").remove("hist-$id")
+                }
                 edit.apply()
                 stopRest()
                 showDay(day)
@@ -189,6 +312,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("day", day)
+        outState.putStringArrayList("expanded", ArrayList(expanded))
         outState.putLong("restEnd", restEnd)
     }
 

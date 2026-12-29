@@ -13,8 +13,15 @@ An Android app for a three-day, upper-body workout plan (about 40 minutes per se
 ## Features
 
 - Set counter and daily progress bar
+- Progress screen: weekly sessions, total sets and recent history
+- "Last time" note on each exercise
+- Warm-up with a video button for each step; no bench needed
+- Collapsible warm-up and exercise cards
 - Rest timer (tap to skip) that keeps the screen on
-- Saved weight and reps notes for each exercise
+- Weight and rep buttons with a log of each set and undo
+- Overload hints, personal records and simple charts
+- Superset flow that jumps to the paired exercise
+- Backup and restore to a JSON file
 - **▶ Video** button that opens a YouTube search for proper form
 - Menu with training tips, share and reset
 - Light and dark mode
